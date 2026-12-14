@@ -24,3 +24,9 @@ AGENTS.md
 tools/video/out-*.mp4
 tools/video/chk*.png
 tools/video/render.log
+
+# Rime: бинарные зависимости и данные качает tools/rime/fetch_deps.py, в git не попадают
+app/src/main/jni/rime_prebuilt/
+app/src/main/assets/rime/rime_ice.zip
+app/src/main/assets/rime/rime_ice.version
+app/src/main/assets/rime/opencc/

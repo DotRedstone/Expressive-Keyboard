@@ -3,6 +3,20 @@ package com.expressive.keyboard
 // Дополнительные английские и испанские строки. tr() смотрит сюда раньше основных таблиц.
 
 internal val EN_EXTRA: Map<String, String> = hashMapOf(
+    "Движок Rime" to "Rime engine",
+    "Движок Rime (雾凇拼音)" to "Rime engine (rime-ice)",
+    "Словари 雾凇拼音, эмодзи и запоминание слов. Пока Rime готовится, работает встроенный пиньинь" to "rime-ice dictionaries, emoji and learned words. While Rime is getting ready, the built-in pinyin is used",
+    "Состояние Rime" to "Rime status",
+    "Не запущен" to "Not started",
+    "Распаковка словарей…" to "Unpacking dictionaries…",
+    "Развёртывание… Первый раз это может занять минуту" to "Deploying… the first time can take a minute",
+    "Готов · {0}" to "Ready · {0}",
+    "Ошибка Rime: {0}" to "Rime error: {0}",
+    "Схема ввода Rime" to "Rime input schema",
+    "Переразвернуть Rime" to "Redeploy Rime",
+    "После правки файлов в rime/user" to "After editing files in rime/user",
+    "Rime развёрнут" to "Rime deployed",
+    "Не удалось развернуть Rime" to "Rime deployment failed",
     "Первый символ вводится при удержании без сдвига." to "Hold without sliding to enter the first symbol.",
     "Цвета" to "Colors",
     "Палитра Material You и цвета клавиш" to "Material You palette and key colors",

@@ -166,6 +166,50 @@ internal fun SinhalaOrderSection(settings: KeyboardSettings) {
 }
 
 @Composable
+internal fun RimeSettingsSection(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    LaunchedEffect(settings.useRime, settings.rimeSchema) {
+        if (settings.useRime) RimeEngine.prepare(context, settings.rimeSchema)
+    }
+    SettingsSection("Движок Rime") {
+        ToggleItem(
+            Icons.Rounded.Translate, "Движок Rime (雾凇拼音)",
+            "Словари 雾凇拼音, эмодзи и запоминание слов. Пока Rime готовится, работает встроенный пиньинь",
+            settings.useRime
+        ) { KeyboardPrefs.edit(context) { putBoolean("use_rime", it) } }
+        if (settings.useRime) {
+            val current = RimeEngine.currentSchemaId
+            val schemaName = RimeEngine.schemas.firstOrNull { it.first == current }?.second ?: current.orEmpty()
+            val state = when (RimeEngine.status) {
+                RimeStatus.IDLE -> tr("Не запущен")
+                RimeStatus.EXTRACTING -> tr("Распаковка словарей…")
+                RimeStatus.DEPLOYING -> tr("Развёртывание… Первый раз это может занять минуту")
+                RimeStatus.READY -> tr("Готов · {0}", schemaName)
+                RimeStatus.ERROR -> tr("Ошибка Rime: {0}", RimeEngine.errorMessage.orEmpty())
+            }
+            ActionItem(Icons.Rounded.Info, "Состояние Rime", state, onClick = {}, trailing = {})
+            ActionItem(Icons.Rounded.Refresh, "Переразвернуть Rime", "После правки файлов в rime/user", onClick = {
+                RimeEngine.redeploy(context) { ok ->
+                    Toast.makeText(context, tr(if (ok) "Rime развёрнут" else "Не удалось развернуть Rime"), Toast.LENGTH_SHORT).show()
+                }
+            })
+        }
+    }
+    val schemas = RimeEngine.schemas
+    if (settings.useRime && schemas.isNotEmpty()) {
+        SettingsSection("Схема ввода Rime") {
+            val selected = RimeEngine.currentSchemaId ?: settings.rimeSchema
+            schemas.forEach { (id, name) ->
+                ActionItem(Icons.Rounded.Keyboard, name, id, onClick = {
+                    KeyboardPrefs.edit(context) { putString("rime_schema", id) }
+                    RimeEngine.selectSchema(id)
+                }, trailing = { RadioButton(selected = id == selected, onClick = null) })
+            }
+        }
+    }
+}
+
+@Composable
 internal fun LanguagesPage(settings: KeyboardSettings) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -229,6 +273,7 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
     }
     if (enabled.any { it.id == "my" }) MyanmarOrderSection(settings)
     if (enabled.any { it.id == "si" }) SinhalaOrderSection(settings)
+    if (enabled.any { it.composer == Composer.PINYIN }) RimeSettingsSection(settings)
     SettingsSection("Добавить язык") {
         GroupItem {
             OutlinedTextField(

@@ -271,6 +271,8 @@ class ComposeKeyboardService : InputMethodService(),
     private var shiftBeforeKey = ShiftState.OFF
     /** Нажатые клавиши текущего слова для корейского (слоги) и вьетнамского (Telex): composing = compose(raw). */
     private var rawComposing = ""
+    /** Набор идёт через Rime: варианты и набираемое — из Rime, rawComposing держит сырой ввод Rime. */
+    private var rimeComposing = false
     /** Точка касания последней клавиши и касания по буквам текущего слова (для автоисправления). */
     private var pendingTouch: KeyTouch? = null
     private val wordTouches = ArrayList<KeyTouch?>()
@@ -549,6 +551,7 @@ class ComposeKeyboardService : InputMethodService(),
         SystemSpell.onResult = { w -> if (composing == w || (composing.isEmpty() && tapWord?.word == w)) schedulePredictions() }
         WordPredictorEngine.prepare(this, kb.language)
         Cjk.prepare(this, kb.language)
+        prepareRime()
         runCatching {
             val dp = dataPrefs()
             lastClipStamp = dp.getLong("last_clip_stamp", -1L)
@@ -764,6 +767,7 @@ class ComposeKeyboardService : InputMethodService(),
             ClipStore.clear(this)
         }
         panelCjk.reset()
+        prepareRime()
         resetForInput(info, restarting)
         applyWindowColors()
         // подтип ввода (язык проверки правописания в приложении) — под текущий язык клавиатуры
@@ -843,6 +847,7 @@ class ComposeKeyboardService : InputMethodService(),
         invalidatePredictions()
         inputGeneration++
         kb.inlineSuggestions = emptyList()
+        dropRime()
         composing = ""
         composingStart = -1
         rawComposing = ""
@@ -1143,6 +1148,7 @@ class ComposeKeyboardService : InputMethodService(),
             (cls0 == InputType.TYPE_CLASS_TEXT || cls0 == InputType.TYPE_NULL))
         glideWord = false
         tokenHasSymbol = true
+        dropRime()
         composing = ""
         composingStart = -1
         rawComposing = ""
@@ -1287,6 +1293,7 @@ class ComposeKeyboardService : InputMethodService(),
             composing = ""
             composingStart = -1
         }
+        dropRime()
         lastCommittedWord = ""
         lastTypedChar = null
         undo = null
@@ -1469,6 +1476,12 @@ class ComposeKeyboardService : InputMethodService(),
                 SuggestionChipModel("↶ $shown", RESTORE_DELETED, isPrimary = true),
                 SuggestionChipModel.EMPTY
             )
+            return
+        }
+        if (rimeComposing && composing.isNotEmpty()) {
+            // варианты пришли из Rime вместе с набором (applyRimeStep)
+            predictionJob?.cancel()
+            kb.suggestions = SuggestionChipModel.EMPTY_ROW
             return
         }
         val comp = kb.language.composer
@@ -1832,10 +1845,103 @@ class ComposeKeyboardService : InputMethodService(),
         return true
     }
 
+    // ------------------------------------------------------------------ Rime (雾凇拼音)
+
+    private fun useRimeActive(): Boolean =
+        RimeLogic.shouldUseRime(settings.useRime, kb.language.composer, RimeEngine.ready, settings.incognito)
+
+    private fun prepareRime() {
+        if (settings.useRime && kb.language.composer == Composer.PINYIN) {
+            RimeEngine.prepare(this, settings.rimeSchema, traditional = kb.language.id == "zh-tw")
+        }
+    }
+
+    /** Применить ответ Rime к полю: вставленное, набираемое и строку вариантов. */
+    private fun applyRimeStep(ic: InputConnection, step: RimeStep) {
+        ic.beginBatchEdit()
+        val committed = step.committed
+        if (!committed.isNullOrEmpty()) icCommit(ic, committed)
+        if (step.isComposing) {
+            rimeComposing = true
+            rawComposing = step.input.ifEmpty { step.preedit }
+            icSetComposing(ic, step.preedit)
+            kb.candidates = step.candidates.map { it.text }
+        } else {
+            if (composing.isNotEmpty()) icCommit(ic, "")
+            rimeComposing = false
+            rawComposing = ""
+            if (kb.candidates.isNotEmpty()) kb.candidates = emptyList()
+        }
+        ic.endBatchEdit()
+        cjk = emptyList()
+        cjkFor = ""
+    }
+
+    /** Забыть набор в Rime, не трогая поле (поле сбрасывает вызывающий). */
+    private fun dropRime() {
+        if (!rimeComposing) return
+        rimeComposing = false
+        RimeEngine.clearComposition()
+        if (kb.candidates.isNotEmpty()) kb.candidates = emptyList()
+    }
+
+    /** Закончить набор Rime: вставить набранное как есть (commit) или оставить текст в поле. */
+    private fun finishRime(ic: InputConnection, commit: Boolean) {
+        if (!rimeComposing) return
+        val step = if (commit) RimeEngine.commitComposition() else null
+        if (step != null) applyRimeStep(ic, step)
+        if (rimeComposing) {
+            dropRime()
+            if (composing.isNotEmpty()) {
+                ic.finishComposingText()
+                composing = ""
+                composingStart = -1
+            }
+            rawComposing = ""
+        }
+    }
+
+    /** Перед знаком, эмодзи или вставкой: лучший вариант всего набранного, как у встроенного пиньиня. */
+    private fun commitRimeBest(ic: InputConnection) {
+        var guard = 0
+        while (rimeComposing && guard++ < 16) {
+            val step = RimeEngine.selectCandidate(0) ?: break
+            applyRimeStep(ic, step)
+            if (!step.handled) break
+        }
+        if (rimeComposing) finishRime(ic, commit = true)
+    }
+
+    /** Набор через Rime; false — Rime не ответил, печатает встроенный пиньинь. */
+    private fun typeRime(ic: InputConnection, comp: Composer, text: String, ch: Char?): Boolean {
+        val c = if (text.length == 1) ch else null
+        val letter = c != null && (c in 'a'..'z' || c in 'A'..'Z')
+        if (c != null && (letter || (c == '\'' && rimeComposing))) {
+            val step = RimeEngine.processChar(c) ?: run {
+                dropRime()
+                return false
+            }
+            applyRimeStep(ic, step)
+            if (!step.handled && !step.isComposing && step.committed == null) icCommit(ic, text)
+            schedulePredictions()
+            return true
+        }
+        ic.beginBatchEdit()
+        if (rimeComposing) commitRimeBest(ic)
+        // знаки препинания Rime превращает в полноширинные (，。), цифры и прочее он не берёт
+        val punct = c?.let { RimeEngine.processChar(it) }
+        if (punct != null && (punct.isComposing || punct.committed != null)) applyRimeStep(ic, punct)
+        else icCommit(ic, Cjk.punctuation(comp, text))
+        ic.endBatchEdit()
+        schedulePredictions()
+        return true
+    }
+
     /** Пиньинь и ромадзи: латинские буквы копятся в набираемом, остальное сначала вставляет лучший вариант. */
     private fun typeCjk(ic: InputConnection, comp: Composer, text: String, ch: Char?) {
         undo = null
         autoSpace = false
+        if (panelInput == null && useRimeActive() && typeRime(ic, comp, text, ch)) return
         val latin = ch != null && (ch in 'a'..'z' || ch in 'A'..'Z')
         val joiner = composing.isNotEmpty() && ((ch == '\'' && comp == Composer.PINYIN) || (ch == '-' && comp == Composer.KANA))
         if (latin || joiner) {
@@ -1900,6 +2006,12 @@ class ComposeKeyboardService : InputMethodService(),
             return
         }
         val ic = currentInputConnection ?: return
+        if (rimeComposing && useRimeActive()) {
+            HapticsEngine.keyPress(this, inputView, settings, false)
+            RimeEngine.selectCandidate(index)?.let { applyRimeStep(ic, it) }
+            schedulePredictions()
+            return
+        }
         if (composing.isEmpty() || rawComposing.isEmpty()) return
         HapticsEngine.keyPress(this, inputView, settings, false)
         commitCjk(ic, index)
@@ -2069,6 +2181,15 @@ class ComposeKeyboardService : InputMethodService(),
             icCommit(ic, " ")
             return
         }
+        if (rimeComposing && useRimeActive()) {
+            // пробел в Rime выбирает первый вариант
+            val step = RimeEngine.processSpace()
+            if (step != null) {
+                applyRimeStep(ic, step)
+                schedulePredictions()
+                return
+            }
+        }
         if (Cjk.isCjk(kb.language.composer) && composing.isNotEmpty() && rawComposing.isNotEmpty()) {
             commitCjk(ic, 0)
             schedulePredictions()
@@ -2149,6 +2270,15 @@ class ComposeKeyboardService : InputMethodService(),
             return
         }
         glideWord = false
+        if (rimeComposing && composing.isNotEmpty() && useRimeActive()) {
+            // ⌫ в Rime откатывает выбранный кусок или стирает последнюю букву пиньиня
+            val step = RimeEngine.processBackspace()
+            if (step != null) {
+                applyRimeStep(ic, step)
+                schedulePredictions()
+                return
+            }
+        }
         if (composing.isNotEmpty()) {
             val comp = kb.language.composer
             if (comp != Composer.NONE && rawComposing.isNotEmpty() && composeRaw(comp, rawComposing) == composing) {
@@ -2232,6 +2362,15 @@ class ComposeKeyboardService : InputMethodService(),
         val ic = currentInputConnection ?: return
         if (ScriptHost.has("enter") && ScriptHost.cancelled("enter")) return
         glideWord = false
+        if (rimeComposing && useRimeActive()) {
+            // Enter во время набора Rime вставляет латиницу как есть, без отправки сообщения
+            val step = RimeEngine.processEnter()
+            if (step != null) {
+                applyRimeStep(ic, step)
+                schedulePredictions()
+                return
+            }
+        }
         if (Cjk.isCjk(kb.language.composer) && composing.isNotEmpty() && rawComposing.isNotEmpty()) {
             // Enter во время набора вставляет набранное как есть: латиницу пиньиня или кану
             icCommit(ic, Cjk.display(kb.language.composer, rawComposing))
@@ -2348,6 +2487,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     private fun setLanguage(lang: KeyboardLanguage, syncSubtype: Boolean = true) {
         finishPanelCjk()
+        currentInputConnection?.let { finishRime(it, commit = true) } ?: dropRime()
         currentInputConnection?.let { ic ->
             if (composing.isNotEmpty()) {
                 learn(lastCommittedWord, composing)
@@ -2368,6 +2508,7 @@ class ComposeKeyboardService : InputMethodService(),
         if (!lang.hasCase && kb.shift == ShiftState.SINGLE) kb.shift = ShiftState.OFF
         WordPredictorEngine.prepare(this, lang)
         Cjk.prepare(this, lang)
+        prepareRime()
         // проверка правописания в приложении следует за подтипом — переключаем его вместе с языком
         if (syncSubtype && !Subtypes.switchTo(this, lang)) {
             val enabled = Languages.enabled(settings)
@@ -2486,6 +2627,7 @@ class ComposeKeyboardService : InputMethodService(),
     /** После сбоя — забыть, что набиралось: следующее нажатие начнётся с чистого состояния. */
     private fun recoverInputState() {
         runCatching { currentInputConnection?.finishComposingText() }
+        dropRime()
         composing = ""
         composingStart = -1
         rawComposing = ""
@@ -2720,6 +2862,7 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     private fun finishComposing(ic: InputConnection) {
+        if (rimeComposing) finishRime(ic, commit = true)
         if (composing.isEmpty()) return
         learn(lastCommittedWord, composing)
         ic.finishComposingText()
@@ -2782,6 +2925,7 @@ class ComposeKeyboardService : InputMethodService(),
         if (composing.isNotEmpty()) {
             icCommit(ic, "")
             rawComposing = ""
+            dropRime()
             schedulePredictions()
             return
         }
@@ -3010,6 +3154,7 @@ class ComposeKeyboardService : InputMethodService(),
         deletedText = null
         val ic = currentInputConnection ?: return false
         // набор пиньинем/ромадзи сначала превращается в иероглифы/кану, а не уходит латиницей
+        if (rimeComposing) commitRimeBest(ic)
         if (Cjk.isCjk(kb.language.composer) && composing.isNotEmpty() && rawComposing.isNotEmpty()) commitCjk(ic, 0, all = true)
         val word = composing
         if (word.isNotEmpty()) {
@@ -3663,6 +3808,12 @@ class ComposeKeyboardService : InputMethodService(),
         HapticsEngine.tick(this, inputView, settings)
         WordPredictorEngine.forget(kb.language, word)
         if (Cjk.isCjk(kb.language.composer)) CjkUser.forget(kb.language, word)
+        if (rimeComposing && useRimeActive()) {
+            // долгое нажатие на вариант Rime удаляет его из userdb
+            val i = kb.candidates.indexOf(word)
+            val ic = currentInputConnection
+            if (i >= 0 && ic != null) RimeEngine.deleteCandidate(i)?.let { applyRimeStep(ic, it) }
+        }
         Toast.makeText(this, tr("«{0}» удалено из выученных слов", word), Toast.LENGTH_SHORT).show()
         schedulePredictions()
     }

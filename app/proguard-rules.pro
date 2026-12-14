@@ -18,6 +18,9 @@
 -keep class com.expressive.keyboard.NeuralSwipeNative {
     native <methods>;
 }
+-keep class com.expressive.keyboard.RimeNative {
+    native <methods>;
+}
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
 -dontwarn java.beans.**

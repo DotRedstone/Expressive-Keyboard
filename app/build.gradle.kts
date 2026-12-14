@@ -30,6 +30,10 @@ android {
         }
         // в APK остаются только нужные языки ресурсов библиотек
         resourceConfigurations += listOf("ru", "en", "zh")
+        // librime (prebuilt fcitx5-android) подключён только под arm64-v8a: быстрее сборка и меньше APK
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
 
         // ключи GIF-сервисов — из local.properties (он не попадает в git): KLIPY_API_KEY=… и/или GIPHY_API_KEY=…
         val local = Properties().apply {
@@ -99,7 +103,8 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("onnx", "bin")
+        // rime_ice.zip хранится без повторного сжатия: распаковка на телефоне быстрее
+        noCompress += listOf("onnx", "bin", "zip")
     }
 
     testOptions {
